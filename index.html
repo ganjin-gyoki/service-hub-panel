@@ -74,6 +74,8 @@ summary { cursor: pointer; padding: 6px 0; }
   padding: 10px 16px; border-radius: 10px; border: 0; background: var(--accent); color: #fff; font-size: 14px; font-weight: 600;
 }
 footer { margin-top: 8px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+.link-card { grid-template-columns: 1fr; }
+.link-card .meta { grid-column: 1 / -1; }
 </style>
 </head>
 <body>
@@ -84,6 +86,7 @@ footer { margin-top: 8px; font-size: 12px; color: var(--muted); line-height: 1.6
   </header>
   <div id="notice"></div>
   <section id="services"></section>
+  <section id="links"></section>
   <details id="settings">
     <summary>接続先の設定</summary>
     <div class="setting">
@@ -177,6 +180,35 @@ function render(data) {
   }
 }
 
+function renderLinks(links) {
+  const container = $("links");
+  container.replaceChildren();
+  for (const item of links || []) {
+    const card = document.createElement("article");
+    card.className = "card link-card";
+    card.dataset.id = item.id;
+    const name = document.createElement("div");
+    name.className = "name";
+    name.textContent = item.name;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const pill = document.createElement("span");
+    pill.className = "pill";
+    pill.textContent = "リンク";
+    const detail = document.createElement("span");
+    detail.className = "detail";
+    detail.textContent = item.detail || "";
+    const link = document.createElement("a");
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = "開く";
+    if (/^https:\/\//.test(item.url || "")) link.href = item.url;
+    meta.append(pill, detail, link);
+    card.append(name, meta);
+    container.append(card);
+  }
+}
+
 async function refresh() {
   clearTimeout(timer);
   if (!servedByHub && !apiBase) {
@@ -192,6 +224,7 @@ async function refresh() {
     setConnection(true, "PC接続中");
     showNotice("");
     render(data);
+    renderLinks(data.links);
     $("updated").textContent = "最終更新 " + new Date().toLocaleTimeString("ja-JP");
     if (data.services.some((service) => service.state === "starting" || service.state === "stopping")) delay = 2000;
   } catch (error) {
