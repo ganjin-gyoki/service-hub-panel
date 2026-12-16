@@ -292,6 +292,7 @@ a.k-media-card:hover .k-media-title { text-decoration: underline; text-underline
   </header>
   <p id="summary" class="k-lead"></p>
   <div id="notice" class="k-notice" data-tone="error" role="status" hidden></div>
+  <section id="colab" class="k-group" data-line="colab" hidden><header class="k-band"></header><div class="k-rows"></div></section>
   <div id="groups"></div>
   <details id="settings" class="k-details">
     <summary data-icon="fill/gear-six"><span>接続先の設定</span></summary>
@@ -318,7 +319,9 @@ const TILES = {
   "wol-pi": ["var(--k-tile-cyan)", "fill/lightning"], "net-monitor": ["var(--k-tile-orange)", "fill/pulse"],
   "sesame-door": ["var(--k-tile-ochre)", "fill/lock-key"], "workout": ["var(--k-tile-leaf)", "fill/barbell"],
   "adguard-home": ["var(--k-tile-green)", "fill/shield-check"], "shireitou": ["#5a6472", "fill/squares-four"],
-  "malsonagi": ["var(--k-tile-pink)", "fill/translate"], "malsonagi-daily": ["var(--k-tile-violet)", "fill/translate"]
+  "malsonagi": ["var(--k-tile-pink)", "fill/translate"], "malsonagi-daily": ["var(--k-tile-violet)", "fill/translate"],
+  "colab-unknown": ["var(--k-tile-orange)", "fill/warning-circle"], "colab-free": ["var(--k-tile-gray)", "fill/pause-circle"],
+  "colab-usage": ["var(--k-tile-ochre)", "fill/lightning"]
 };
 const TILE_DEFAULT = ["var(--k-tile-gray)", "fill/app-window"];
 // 用途別のカテゴリー。各サービスとリンクの category は hub_server.py で決める（無いものは「その他」）
@@ -521,6 +524,108 @@ function renderLinks(links) {
   }
 }
 
+// Colab の使用枠（Colab Pro の同時ランタイムは2台まで）と残り利用量の目安
+const COLAB_STATES = {
+  busy: ["busy", "処理中"], ready: ["running", "待機中"], booting: ["starting", "起動中"],
+  stopped: ["stopped", "停止処理中"], error: ["error", "エラー"], wait: ["starting", "割り当て待ち"],
+  unknown: ["partial", "使用中"], free: ["stopped", "空き"]
+};
+function colabRow(id, title, stateKey, detail) {
+  const [state, label] = COLAB_STATES[stateKey] || COLAB_STATES.unknown;
+  const row = document.createElement("div");
+  row.className = "k-row";
+  row.innerHTML = `<span class="k-item"><span class="k-tile"></span><span class="k-name"></span>
+    <span class="k-meta"><span class="k-state"></span><span class="detail"></span></span></span>`;
+  setTile(row.querySelector(".k-tile"), id);
+  row.querySelector(".k-name").textContent = title;
+  const el = row.querySelector(".k-state");
+  el.dataset.state = state;
+  el.innerHTML = ic(STATE_ICONS[state] || STATE_ICONS.stopped) + "<span></span>";
+  el.lastChild.textContent = label;
+  row.querySelector(".detail").textContent = detail;
+  return row;
+}
+async function promptColabBalance(current) {
+  const init = current != null ? String(current) : "";
+  const input = prompt("Colab の画面で確認した残りのコンピューティングユニット数を入力してください（空欄で解除）:", init);
+  if (input === null) return;
+  const trimmed = input.trim();
+  let balance = null;
+  if (trimmed !== "") {
+    balance = Number(trimmed);
+    if (!Number.isFinite(balance) || balance < 0) {
+      alert("0 以上の数値で入力してください。");
+      return;
+    }
+  }
+  try {
+    await request("/api/colab/balance", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Hub-Client": "1" },
+      body: JSON.stringify({ balance })
+    });
+    refresh();
+  } catch (error) {
+    alert("保存できませんでした: " + error.message);
+  }
+}
+function colabUsageRow(colab) {
+  const usage = colab.usage || {};
+  const row = document.createElement("div");
+  row.className = "k-row";
+  row.innerHTML = `<span class="k-item"><span class="k-tile"></span><span class="k-name"></span>
+    <span class="k-meta"><span class="detail"></span></span></span>
+    <span class="k-actions">
+      <a class="k-btn k-btn-primary" href="https://colab.research.google.com/" target="_blank" rel="noopener">${ic("bold/arrow-square-out")}<span>Colabで確認</span></a>
+      <button class="k-btn k-btn-outline" type="button">残高メモ</button>
+    </span>`;
+  setTile(row.querySelector(".k-tile"), "colab-usage");
+  const tier = colab.tier ? `${colab.tier}・` : "";
+  const hasBal = usage.estimated_remaining != null;
+  row.querySelector(".k-name").textContent = hasBal
+    ? `${tier}推定残り 約 ${usage.estimated_remaining.toFixed(1)} ユニット`
+    : `${tier}利用量の目安（公開 API に残高項目なし）`;
+  const parts = [];
+  if (hasBal) {
+    const when = usage.balance_at ? new Date(usage.balance_at * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+    parts.push(`${when}時点 ${usage.balance} から推定 ${Number(usage.used_since || 0).toFixed(2)} 消費`);
+  }
+  parts.push(`今日の推定消費 ${Number(usage.today_units || 0).toFixed(2)} ユニット`);
+  if (usage.rate_per_hour > 0) parts.push(`稼働中 約 ${usage.rate_per_hour.toFixed(2)}/時`);
+  row.querySelector(".detail").textContent = parts.join("・");
+  row.querySelector("button").addEventListener("click", () => promptColabBalance(usage.estimated_remaining ?? usage.balance));
+  return row;
+}
+function renderColab(colab) {
+  const sec = $("colab");
+  if (!colab) { sec.hidden = true; return; }
+  sec.hidden = false;
+  const runtimes = colab.runtimes || [];
+  const users = colab.users || [];
+  const limit = colab.limit || 2;
+  const where = (item) => [item.pid ? `PID ${item.pid}` : "", item.port ? `${item.port}番` : ""].filter(Boolean).join("・");
+  const rows = [];
+  for (const r of runtimes) {
+    const key = r.owner === "unknown" ? "unknown" : r.busy ? "busy" : (r.state || "unknown");
+    const tile = r.owner === "qwen" ? "qwen" : r.owner === "studio" ? "studio" : "colab-unknown";
+    rows.push(colabRow(tile, `${r.label}（${r.accelerator}）`, key, [where(r), r.name].filter(Boolean).join("・")));
+  }
+  for (const u of users) {
+    rows.push(colabRow(u.label.startsWith("Qwen") ? "qwen" : "studio", u.label, "wait", [where(u), u.stage].filter(Boolean).join("・")));
+  }
+  for (let i = runtimes.length; i < limit; i++) rows.push(colabRow("colab-free", "空き枠", "free", "使っているプロセスはありません"));
+  rows.push(colabUsageRow(colab));
+  const checked = colab.checked ? new Date(colab.checked * 1000).toLocaleTimeString("ja-JP") : "";
+  const aside = colab.error ? "取得できません" : `${limit}台中${runtimes.length}台を使用中` + (checked ? `・${checked}に確認` : "");
+  sec.querySelector(".k-band").innerHTML = `
+    <span class="k-code" aria-hidden="true">枠</span>
+    <div class="k-band-text"><h2 class="k-band-title">Colab の使用枠</h2></div>
+    <span class="k-band-aside"></span>`;
+  sec.querySelector(".k-band-aside").textContent = aside;
+  if (colab.error) rows.unshift(colabRow("colab-unknown", "Colab の一覧を取得できませんでした", "error", colab.error));
+  sec.querySelector(".k-rows").replaceChildren(...rows);
+}
+
 let fontsMarked = false;
 async function markFontsReady() {
   if (fontsMarked) return;
@@ -553,6 +658,7 @@ async function refresh() {
     updateHeads(data, data.links);
     render(data);
     renderLinks(data.links);
+    renderColab(data.colab);
     storage.setLinks(data.links);
     $("updated").textContent = "最終更新 " + new Date().toLocaleTimeString("ja-JP");
     if (data.services.some((service) => service.state === "starting" || service.state === "stopping")) delay = 2000;
